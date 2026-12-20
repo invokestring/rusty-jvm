@@ -106,9 +106,7 @@ impl InitState {
     pub(crate) fn failure_root(&self) -> Result<Option<i32>> {
         // A Safe thread can be reacquiring this lock. Never use safepoint::lock
         // from the collector, which is already Safe and must not park again.
-        let state = self.state.try_lock().ok_or_else(|| {
-            Error::new_execution("Class initialization state locked during root snapshot")
-        })?;
+        let state = self.state.lock();
         Ok(match *state {
             InnerState::Failed { cause_root } => Some(cause_root),
             InnerState::Uninitialized
