@@ -145,25 +145,9 @@ impl Reservation<'_> {
         }
         // Validate all accounting before insertion; a failed commit leaves the reservation
         // live for Drop to cancel. Holding this mutex serializes the key/insert/root pair.
-        if recorded > self.charge {
-            return Err(AllocError::InvalidLayout);
-        }
-        let used = admission
-            .budget
-            .used
-            .checked_add(recorded)
-            .ok_or(AllocError::Arithmetic)?;
-        let reserved = admission
-            .budget
-            .reserved
-            .checked_sub(self.charge)
-            .ok_or(AllocError::Arithmetic)?;
-        let total = used.checked_add(reserved).ok_or(AllocError::Arithmetic)?;
-        if admission.budget.enforced && total > admission.budget.max {
-            return Err(AllocError::Capacity);
-        }
+        let budget = admission.budget.checked_commit(self.charge, recorded)?;
         self.heap.data.insert_checked(key, value)?;
-        admission.budget.commit(self.charge, recorded)?;
+        admission.budget = budget;
         admission.charges.insert(key, recorded);
         admission.next = key.checked_add(1);
         destination.publish_single_ref(key);
