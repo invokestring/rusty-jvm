@@ -99,7 +99,12 @@ impl Error {
     pub fn throwable_ref(&self) -> Option<i32> {
         match &self.0 {
             UncaughtException(throwable) => Some(throwable.reference()),
-            Allocation(_) => crate::vm::jni::handles::emergency_oom_ref(),
+            Allocation(
+                AllocError::Capacity
+                | AllocError::Arithmetic
+                | AllocError::IdentityExhausted
+                | AllocError::HostAllocation,
+            ) => crate::vm::jni::handles::emergency_oom_ref(),
             _ => None,
         }
     }
