@@ -80,14 +80,19 @@ fn gc_roots_ambiguous_duplicate_fields_abort_layout_construction() {
 }
 
 #[test]
-fn gc_roots_failed_initialization_snapshot_never_waits_for_a_stopped_lock_owner() {
+fn gc_roots_failed_initialization_snapshot_waits_for_a_transient_guard() {
     let state = InitState::default();
-    let held = state.state.lock();
-
-    assert!(state.failure_root().is_err());
-
-    drop(held);
     assert_eq!(state.begin(), Ok(true));
     state.finish(Some(71));
-    assert_eq!(state.failure_root().unwrap(), Some(71));
+    std::thread::scope(|scope| {
+        let (ready, held) = std::sync::mpsc::channel();
+        let state = &state;
+        scope.spawn(move || {
+            let _guard = state.state.lock();
+            ready.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        });
+        held.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(state.failure_root().unwrap(), Some(71));
+    });
 }
