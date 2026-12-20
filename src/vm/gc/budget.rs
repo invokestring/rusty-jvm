@@ -65,6 +65,11 @@ impl Budget {
     }
 
     pub(crate) fn commit(&mut self, reservation: u64, recorded: u64) -> AllocResult<()> {
+        *self = self.checked_commit(reservation, recorded)?;
+        Ok(())
+    }
+
+    pub(crate) fn checked_commit(&self, reservation: u64, recorded: u64) -> AllocResult<Self> {
         if recorded > reservation {
             return Err(AllocError::InvalidLayout);
         }
@@ -80,9 +85,11 @@ impl Budget {
         if self.enforced && total > self.max {
             return Err(AllocError::Capacity);
         }
-        self.reserved = reserved;
-        self.used = used;
-        Ok(())
+        Ok(Self {
+            used,
+            reserved,
+            ..*self
+        })
     }
 
     pub(crate) fn cancel(&mut self, charge: u64) -> AllocResult<()> {
