@@ -10,6 +10,18 @@ use std::sync::Arc;
 #[test]
 fn gc_budget_emergency_error_install_transfer_and_unwind_allocate_nothing() {
     let emergency = bootstrap_oom();
+    for failure in [
+        AllocError::Capacity,
+        AllocError::Arithmetic,
+        AllocError::HostAllocation,
+        AllocError::IdentityExhausted,
+    ] {
+        assert_eq!(Error::from(failure).throwable_ref(), Some(emergency));
+    }
+    let invalid = Error::from(AllocError::InvalidLayout);
+    assert_eq!(invalid.throwable_ref(), None);
+    assert!(invalid.to_string().contains("invalid allocation layout"));
+
     assert_eq!(
         HEAP.get_instance_name(emergency).unwrap(),
         "java/lang/OutOfMemoryError"
