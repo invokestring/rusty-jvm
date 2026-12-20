@@ -1,5 +1,7 @@
 package samples.gc;
 
+import java.io.FileDescriptor;
+import java.io.FileInputStream;
 import java.lang.ref.Cleaner;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -173,7 +175,33 @@ public final class GcThreadsDemo {
         }
     }
 
+    private static void blockedRead(boolean bulk) throws Exception {
+        FileInputStream input = new FileInputStream(FileDescriptor.in);
+        Thread collector = new Thread(() -> {
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+            System.gc();
+            System.out.println("gc-returned");
+            System.out.flush();
+        });
+        collector.start();
+        // The parent keeps the pipe open and sends one byte only after GC returns.
+        byte[] buffer = new byte[2];
+        int value = bulk ? input.read(buffer) : input.read();
+        if (value != 1) {
+            throw new AssertionError("Unexpected read result: " + value);
+        }
+        collector.join();
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length > 0 && args[0].equals("blocked-read")) {
+            blockedRead(args.length > 1);
+            return;
+        }
         if (args.length > 0 && args[0].equals("class-loading")) {
             raceColdClassLoading();
             System.out.println("class-loading-ok");
