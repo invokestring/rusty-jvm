@@ -20,6 +20,23 @@ The coordinator's mutex protects transitions and operation ownership, but is not
 collector scans the heap. Managed locks that could be needed by another participant are released
 before waiting to resume. A diagnostic timeout cannot authorize collection with missing roots.
 
+## Writing GC-safe VM code
+
+- A raw heap ID in a Rust variable is invisible to the collector. Keep the source rooted until
+  the destination owns the reference. Use `hold_temp_roots` for temporary IDs and `RootedSlots`
+  for results that must survive allocation, Java calls or safepoint polls.
+- Before a blocking host call, copy managed inputs into owned buffers and drop all heap guards.
+  Run the host call inside `safepoint::blocking`. Apply results and raise Java exceptions only
+  after it returns. A pipe read or write can otherwise delay every collection indefinitely.
+- Use `safepoint::lock` and `safepoint::wait` for contended VM locks. A waking thread must
+  release a reacquired guard before waiting for the coordinator. This lets the collector wait
+  for transient holders without requiring a stopped thread to execute Java.
+- External native code publishes its roots before leaving managed execution. Enter
+  `ManagedAccess` on a JNI callback before accessing the heap. Publish any returned reference
+  in a JNI frame before leaving managed execution.
+- Complete fallible tracing and validation before clearing weak targets. Once mutation begins,
+  a broken heap invariant is fatal. Reporting a skipped cycle could strand pending references.
+
 ## C2. Precise roots and destination-first transfer
 
 Each thread snapshots its own live frame segments, typed reference slots, temporary roots, pending
@@ -65,8 +82,8 @@ the latter provides configured big-endian coverage, not 32-bit ABI coverage.
 [managed-heap-accounting.md](managed-heap-accounting.md); it does **not** measure process memory
 or RSS. Policy v1 estimates aligned owned storage for heap entries, arrays, object field storage
 and intern-map entries. Referenced children and shared class metadata are not charged again.
-Collector scratch is accounted separately and its pre-reserved traversal storage scales with the
-current number of allocated objects.
+Collector scratch is accounted separately. The mark set and worklist scale with allocated
+objects. The reference list grows during tracing only for reachable Reference instances.
 
 All managed allocations use checked reservation and recorded-charge accounting. Pressure may
 collect and retry admission once; there is no unlimited bypass. `Runtime.totalMemory()` and
@@ -78,12 +95,14 @@ The budget is not a promise that every process allocation is catchable. Native a
 copied JNI buffers, JDK metadata, Rust bookkeeping, thread stacks and libffi state are outside the
 managed limit. Fallible payload reservations can become Java `OutOfMemoryError`, but infallible
 library/table/`Arc` allocations and host allocator aborts cannot be converted into a catchable Java
-error. An OOM can also represent an accounting overflow, invalid allocation layout or a skipped
-pressure collection, not only exhaustion of the configured byte budget. Individual array payloads
+error. Accounting overflow and identity exhaustion can also produce OOM. Invalid layouts remain
+internal VM errors. Negative array lengths produce `NegativeArraySizeException`. Individual array payloads
 are capped at `i32::MAX - 8` bytes independently of `-Xmx`.
 
 Heap IDs and JNI tokens are checked finite identity spaces. Exhaustion is an error; identities
-never wrap around or alias a prior object/reference. A configured heap limit too small to bootstrap
+never wrap around or alias a prior object/reference. A VM can issue at most 2,147,483,647 heap
+IDs over its lifetime, even when collections reclaim all short-lived objects. At one million
+allocations per second this takes about 36 minutes. A configured heap limit too small to bootstrap
 the permanently rooted emergency `OutOfMemoryError` fails VM startup.
 
 ## Options and logging
@@ -114,7 +133,8 @@ the permanently rooted emergency `OutOfMemoryError` fails VM startup.
   native body and releases it on return or exception. Entry through `Executor` paths used by JNI
   `Call*Method` and reflection fails before native execution: `Executor::exec_jc` requests a
   bytecode stack frame, but native methods have no code context. These unsupported paths do not
-  execute the method unlocked.
+  execute the method unlocked. This changes previous behavior, which allowed these calls to
+  proceed without acquiring the monitor.
 - Synchronized method monitors remain rooted until released and are released when their frames
   return, unwind for a Java exception, or are cleaned up after an internal VM error. The original
   internal error is preserved while remaining frames are released.
