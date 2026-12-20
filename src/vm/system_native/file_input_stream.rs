@@ -3,6 +3,7 @@ use crate::vm::exception::pending_helpers::{
     set_pending_file_not_found_exception, set_pending_io_exception,
 };
 use crate::vm::heap::heap::HEAP;
+use crate::vm::safepoint;
 use crate::vm::system_native::platform_file::Mode::FileInputStream;
 use crate::vm::system_native::platform_file::{get_by_raw_id, length, PlatformFile};
 use crate::vm::system_native::string::get_utf8_string_by_ref;
@@ -18,9 +19,9 @@ pub(crate) fn init_ids() -> Result<()> {
 /// `java.io.FileInputStream.open0(Ljava/lang/String;)V`
 pub(crate) fn open0(obj_ref: i32, file_name_ref: i32) -> Result<()> {
     let file_name = get_utf8_string_by_ref(file_name_ref)?;
-    match OpenOptions::new().read(true).open(&file_name) {
+    match safepoint::blocking(|| OpenOptions::new().read(true).open(&file_name)) {
         Ok(file) => {
-            let metadata = match file.metadata() {
+            let metadata = match safepoint::blocking(|| file.metadata()) {
                 Ok(m) => m,
                 Err(e) => {
                     set_pending_io_exception(&e.to_string())?;
@@ -53,7 +54,7 @@ pub(crate) fn position0(obj_ref: i32) -> Result<i64> {
     let Some(mut file) = get_by_raw_id(obj_ref, FileInputStream)? else {
         return Ok(-1);
     };
-    let pos = match file.stream_position() {
+    let pos = match safepoint::blocking(|| file.stream_position()) {
         Ok(p) => p,
         Err(e) => {
             set_pending_io_exception(&e.to_string())?;
@@ -68,14 +69,14 @@ pub(crate) fn available0(obj_ref: i32) -> Result<i32> {
     let Some(mut file) = get_by_raw_id(obj_ref, FileInputStream)? else {
         return Ok(0);
     };
-    let current_pos = match file.stream_position() {
+    let current_pos = match safepoint::blocking(|| file.stream_position()) {
         Ok(p) => p,
         Err(e) => {
             set_pending_io_exception(&e.to_string())?;
             return Ok(0);
         }
     };
-    let metadata = match file.metadata() {
+    let metadata = match safepoint::blocking(|| file.metadata()) {
         Ok(m) => m,
         Err(e) => {
             set_pending_io_exception(&e.to_string())?;
@@ -105,7 +106,7 @@ pub(crate) fn read_bytes(obj_ref: i32, bytes_ref: i32, off: i32, len: i32) -> Re
     }
 
     let mut buffer = vec![0u8; len as usize];
-    let read_bytes = match file.read(&mut buffer) {
+    let read_bytes = match safepoint::blocking(|| file.read(&mut buffer)) {
         Ok(n) => n,
         Err(e) => {
             set_pending_io_exception(&e.to_string())?;
@@ -132,7 +133,7 @@ pub(crate) fn read0(obj_ref: i32) -> Result<i32> {
         return Ok(0);
     };
     let mut buffer = [0u8; 1];
-    let read_bytes = match file.read(&mut buffer) {
+    let read_bytes = match safepoint::blocking(|| file.read(&mut buffer)) {
         Ok(n) => n,
         Err(e) => {
             set_pending_io_exception(&e.to_string())?;
@@ -150,7 +151,7 @@ pub(crate) fn is_regular_file0(_this: i32, fd_ref: i32) -> Result<bool> {
     let Some(file) = PlatformFile::get_by_fd(fd_ref)? else {
         return Ok(false);
     };
-    let metadata = match file.metadata() {
+    let metadata = match safepoint::blocking(|| file.metadata()) {
         Ok(m) => m,
         Err(e) => {
             set_pending_io_exception(&e.to_string())?;
