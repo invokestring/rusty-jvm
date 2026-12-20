@@ -1,5 +1,5 @@
 //! The JDK handler owns `next`; the VM pending chain exclusively uses `discovered`.
-use crate::vm::error::{Error, Result};
+use crate::vm::error::Result;
 use crate::vm::jni::handles;
 use crate::vm::safepoint;
 use parking_lot::{Condvar, Mutex, MutexGuard};
@@ -25,9 +25,8 @@ impl PendingList {
     }
 
     pub(crate) fn for_collection(&self) -> Result<MutexGuard<'_, i32>> {
-        self.head
-            .try_lock()
-            .ok_or_else(|| Error::new_execution("Reference pending list locked during collection"))
+        // A waking waiter drops this guard before waiting for permission to resume.
+        Ok(self.head.lock())
     }
 
     pub(crate) fn notify(&self) {
