@@ -103,7 +103,7 @@ fn gc_roots_jni_locals_leases_exceptions_transfers_and_strong_globals_are_comple
 }
 
 #[test]
-fn gc_roots_snapshot_failure_aborts_operation_without_partial_roots_or_deadlock() {
+fn gc_roots_snapshot_waits_for_transient_table_contention() {
     use crate::vm::gc::roots;
     use crate::vm::safepoint::{self, COORDINATOR};
     let _serial = safepoint::tests::SERIAL.lock().unwrap();
@@ -112,19 +112,18 @@ fn gc_roots_snapshot_failure_aborts_operation_without_partial_roots_or_deadlock(
     let operation = COORDINATOR
         .request_collection(owner, JavaThread::snapshot_roots())
         .unwrap();
-    let guard = table();
-
-    let failed = roots::snapshot(&operation);
-
-    assert!(failed.is_err());
-    drop(guard);
-    drop(operation);
+    let (ready, held) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let _guard = table();
+        ready.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    });
+    held.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let snapshot = roots::snapshot(&operation);
+    worker.join().unwrap();
+    snapshot.unwrap();
+    operation.complete();
     assert!(COORDINATOR.running(owner));
-    let next = COORDINATOR
-        .request_collection(owner, JavaThread::snapshot_roots())
-        .unwrap();
-    assert!(roots::snapshot(&next).is_ok());
-    next.complete();
     safepoint::retire();
 }
 
