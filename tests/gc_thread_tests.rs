@@ -101,4 +101,49 @@ fn concurrent_cleaner_registration_survives_collection() {
     );
 }
 
+#[test]
+fn explicit_gc_returns_while_stdin_is_blocked() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    for args in [vec![], vec!["bulk"]] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rusty-jvm"))
+            .arg("-cp")
+            .arg(utils::TEST_PATH.as_path())
+            .arg("samples.gc.GcThreadsDemo")
+            .arg("blocked-read")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let output = child.stdout.take().unwrap();
+        let responder = std::thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                if line.unwrap() == "gc-returned" {
+                    input.write_all(&[1]).unwrap();
+                    return true;
+                }
+            }
+            false
+        });
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                child.wait().unwrap();
+                panic!("GC failed to finish with a blocked stdin reader");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(responder.join().unwrap());
+        assert!(status.success());
+    }
+}
+
 mod utils;
