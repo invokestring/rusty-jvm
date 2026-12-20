@@ -50,10 +50,6 @@ impl Trace {
             .work
             .try_reserve_exact(limit)
             .map_err(|_| AllocError::HostAllocation)?;
-        trace
-            .references
-            .try_reserve_exact(limit)
-            .map_err(|_| AllocError::HostAllocation)?;
         Ok(trace)
     }
 
@@ -85,6 +81,11 @@ impl Trace {
                     Kind::Final | Kind::Other => self.mark(reference.referent)?,
                     Kind::Soft | Kind::Weak | Kind::Phantom => {}
                 }
+                // Only reachable Reference objects need storage. Growth is still
+                // fallible here, before any weak target or heap entry is changed.
+                self.references
+                    .try_reserve(1)
+                    .map_err(|_| AllocError::HostAllocation)?;
                 self.references.push(reference);
             }
         }
@@ -110,7 +111,7 @@ impl Trace {
 
 /// One attempt, with skipped-cycle policy for ANY snapshot/preflight/trace failure.
 /// Dropping an incomplete Operation opens the coordinator without reporting a
-/// successful epoch. No retry loop can spin on a lock held by a Safe thread.
+/// successful epoch.
 pub(crate) fn collect(cause: Cause) -> Option<Stats> {
     let owner = safepoint::current()?;
     let operation = COORDINATOR.request_collection_for(
@@ -172,17 +173,24 @@ pub(crate) fn collect_snapshot(
             && !trace.marked.contains(&reference.referent)
             && matches!(reference.kind, Kind::Soft | Kind::Weak | Kind::Phantom)
     });
+    // Commit point. Returning Err now would report a skipped cycle after mutating
+    // the heap and could leave the Reference Handler asleep. A broken invariant
+    // under the exclusive operation is fatal.
     // Weak JNI identities survive; only their target is cleared.
     handles::clear_weak_references(|reference| trace.marked.contains(&reference));
     for reference in &trace.references {
-        heap.set_reference_link(reference.object, "referent", 0)?;
-        heap.set_reference_link(reference.object, "discovered", *pending_head)?;
+        heap.set_reference_link(reference.object, "referent", 0)
+            .expect("validated Reference lost its referent field during GC");
+        heap.set_reference_link(reference.object, "discovered", *pending_head)
+            .expect("validated Reference lost its discovered field during GC");
         *pending_head = reference.object;
     }
     let mut reclaimed = 0;
     for &(reference, _) in &entries {
         if !trace.marked.contains(&reference) {
-            reclaimed += heap.remove_recorded(reference)?;
+            reclaimed += heap
+                .remove_recorded(reference)
+                .expect("validated heap entry or charge disappeared during sweep");
         }
     }
     crate::vm::monitor::prune_idle(|reference| trace.marked.contains(&reference));
