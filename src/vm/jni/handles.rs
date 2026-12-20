@@ -202,7 +202,6 @@ pub(super) fn finish(result: HandleResult<usize>) -> jobject {
 
 pub(super) fn new_reference(object: jobject, kind: ReferenceKind) -> jobject {
     // Resolve and publish under the same lock, with no Java call or safepoint in between.
-    // TODO(GC): the coordinator's mutator permit will enclose this operation in task 4.
     let result = JavaThread::with_jni_frames(|frames| {
         let mut table = table();
         let target = table.resolve(object as usize)?;
@@ -261,7 +260,7 @@ pub(crate) fn clear_weak_references(mut is_live: impl FnMut(i32) -> bool) {
 }
 
 pub(crate) fn global_roots() -> Result<Vec<i32>> {
-    let table = TABLE.try_lock().map_err(|error| {
+    let table = TABLE.lock().map_err(|error| {
         Error::new_execution(&format!("Cannot snapshot JNI global handles: {error}"))
     })?;
     let mut roots: Vec<_> = table
