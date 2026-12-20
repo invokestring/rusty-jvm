@@ -267,20 +267,22 @@ fn gc_collect_explicit_clear_and_final_references_are_not_delivered() {
 }
 
 #[test]
-fn gc_collect_failed_pending_snapshot_skips_once_and_releases_the_operation() {
+fn gc_collect_pressure_waits_for_a_transient_pending_guard() {
     let _serial = safepoint::tests::SERIAL.lock().unwrap();
     safepoint::attach();
     let dead = array(&HEAP, "[I", &[1]);
-    let before = HEAP.memory().1;
-    {
-        let _held = PENDING.for_collection().unwrap();
-        assert!(collect(Cause::Explicit).is_none());
-        assert!(!COORDINATOR.requested());
-        assert!(COORDINATOR.running(safepoint::current().unwrap()));
-        assert_eq!(HEAP.memory().1, before);
-        assert!(HEAP.contains(dead));
-    }
-    assert!(collect(Cause::Explicit).is_some());
+    let (ready, held) = channel();
+    let worker = std::thread::spawn(move || {
+        let _guard = PENDING.for_collection().unwrap();
+        ready.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    });
+    held.recv_timeout(Duration::from_secs(5)).unwrap();
+    let result = collect(Cause::Pressure);
+    worker.join().unwrap();
+    assert!(result.is_some());
+    assert!(!COORDINATOR.requested());
+    assert!(COORDINATOR.running(safepoint::current().unwrap()));
     assert!(!HEAP.contains(dead));
     safepoint::retire();
 }
@@ -540,7 +542,7 @@ fn gc_collect_scratch_high_water_tracks_current_objects_not_lifetime_keys() {
         assert_eq!(stats.before, 129);
         assert_eq!(stats.live, 1);
         assert_eq!(
-            allocations, 4,
+            allocations, 3,
             "only preflight allocates, not trace or sweep"
         );
         assert!(bytes <= stats.scratch_bytes);
